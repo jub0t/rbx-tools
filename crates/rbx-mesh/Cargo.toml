@@ -1,0 +1,20 @@
+[package]
+name = "rbx-mesh"
+description = "Parse Roblox FileMesh binaries (versions 1.00 through 7.00), including Draco-compressed v7"
+keywords = ["roblox", "mesh", "3d", "draco"]
+categories = ["parser-implementations", "graphics"]
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# v1-v5 need nothing. v7 is a Draco bitstream and there is no production-ready
+# pure-Rust decoder yet, so it pulls in a C++ toolchain. Opt in deliberately.
+default = []
+draco = ["dep:draco_decoder"]
+
+[dependencies]
+draco_decoder = { version = "0.0.29", optional = true }

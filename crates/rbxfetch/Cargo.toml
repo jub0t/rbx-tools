@@ -1,0 +1,19 @@
+[package]
+name = "rbxfetch"
+description = "Download Roblox catalog assets as Blender-ready OBJ or glTF"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = ["draco"]
+# v7 meshes (most modern UGC) need the Draco decoder, which builds C++.
+draco = ["rbx-mesh/draco"]
+
+[dependencies]
+rbx-mesh = { path = "../rbx-mesh", version = "0.1.0" }
+rbx-asset = { path = "../rbx-asset", version = "0.1.0" }
+clap = { version = "4", features = ["derive", "env"] }
+serde_json = "1"

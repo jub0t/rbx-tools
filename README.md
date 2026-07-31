@@ -1,0 +1,116 @@
+# rbx-tools
+
+Pull 3D assets off the Roblox catalog and get Blender-ready geometry out.
+
+| A catalog item… | …imported into Blender |
+|---|---|
+| ![Roblox catalog page for the Dreads w/ Hat item](docs/catalog-item.png) | ![The same item opened as a mesh in Blender](docs/blender-import.png) |
+
+```bash
+cargo build --release
+./target/release/rbxfetch 112385235614797 --out ./assets --cookie-file ~/.rbx_cookie
+```
+
+The chain is: catalog id → `.rbxm` model → the mesh and texture ids inside it →
+Roblox's proprietary `.mesh` binary → glTF or OBJ plus textures.
+
+## Crates
+
+| Crate | What it does |
+|---|---|
+| [`rbx-mesh`](crates/rbx-mesh) | Parses `FileMesh` v1.00–v7.00. No I/O, no network. Zero deps for v1–v5. |
+| [`rbx-asset`](crates/rbx-asset) | Catalog resolution, auth, downloads, and walking `.rbxm` for references. |
+| [`rbxfetch`](crates/rbxfetch) | The CLI. |
+
+`rbx-mesh` is deliberately independent of the rest: it is the stable, reusable
+piece, while the catalog endpoints are the part that rots as Roblox moves them.
+
+## Authentication
+
+Assets uploaded in recent years return **401** to anonymous requests.
+
+That is an authentication gate, **not an ownership gate**. Any logged-in session
+can read any public catalog item — the request never consults your inventory. A
+**403** is the genuinely restricted case (private or distribution-limited), and
+no amount of authentication opens it.
+
+```bash
+printf '%s' 'PASTE_ROBLOSECURITY' > ~/.rbx_cookie && chmod 600 ~/.rbx_cookie
+./target/release/rbxfetch <id> --cookie-file ~/.rbx_cookie
+```
+
+Prefer `--cookie-file` over `--cookie`, which leaks the value into shell history.
+A `.ROBLOSECURITY` cookie is full account access — treat it like a password. The
+tool validates it up front and tells you who you are logged in as, because an
+expired cookie otherwise looks exactly like a missing one, twenty failed requests
+later.
+
+## Output formats
+
+**glTF is the default and the better choice.** Roblox and glTF agree on
+handedness (Y-up, right-handed) and UV origin, so it needs no axis swap and no V
+flip, and it carries the full material — normal, roughness and metalness maps all
+arrive wired up in Blender.
+
+OBJ is available via `--format obj` for wider tool support, but MTL only really
+carries a diffuse map, so the other PBR channels are dropped. Import it with
+**Y up, -Z forward**.
+
+```bash
+rbxfetch <id> --format both --scale 0.28   # 0.28 converts studs to metres
+```
+
+## Not every catalog id has geometry
+
+The catalog is a grab bag, and the tool says which kind it found rather than
+failing confusingly:
+
+- **Geometry** — hats, hair, accessories, heads. What you want.
+- **Flat** — shirts, pants, t-shirts, decals. A texture painted on the stock
+  avatar; no mesh exists to extract.
+- **Layered** — modern layered clothing. The mesh is a deformable cage meant to
+  wrap a body, so it looks odd standing alone.
+- **Bundle** — several assets under one id. Pass `--bundle`.
+
+## Building
+
+v1–v5 need nothing. v7 (most modern UGC) is Draco-compressed and needs a C++
+toolchain, which the default `draco` feature pulls in:
+
+```bash
+cargo build --release                          # includes Draco
+cargo build --release --no-default-features    # v1-v5 only, pure Rust
+```
+
+`draco` is a [cargo feature](https://doc.rust-lang.org/cargo/reference/features.html)
+declared in `crates/rbx-mesh/Cargo.toml`, where it switches on the optional
+`draco_decoder` dependency. `rbxfetch` re-exports it and enables it by default,
+so building the CLI needs no flags. The `package/feature` spelling
+(`--features rbx-mesh/draco`) is only needed from the workspace root, where a
+bare feature name is ambiguous across member crates.
+
+Test directories are gitignored, so a fresh clone reports zero tests. With the
+suite present:
+
+```bash
+cargo test --workspace --features rbx-mesh/draco
+```
+
+## A note on `reference-python/`
+
+That directory holds the original Python implementation and is not part of the
+build — ignore it during normal work. It is kept deliberately as the **test
+oracle**: the Rust fixtures assert values produced by running it over the same
+files. A rewritten binary parser that is subtly wrong still produces a mesh that
+loads fine and merely looks off, and differential testing is what catches that.
+
+```bash
+cd reference-python && python3 test_rbxfetch.py   # needs `pip install lz4 DracoPy`
+```
+
+## Legal
+
+Roblox's Terms of Service restrict taking assets off-platform, and UGC items
+belong to the creators who made them. Your own assets are a non-issue and Roblox
+is generally happy about promotional content, but if you render someone else's
+UGC, credit the creator.

@@ -1,0 +1,15 @@
+[package]
+name = "rbx-asset"
+description = "Resolve and download Roblox catalog assets, and walk .rbxm models for referenced meshes and textures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ureq = { version = "3", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rbx_binary = "3"
+rbx_dom_weak = "4"

@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/rbx-mesh", "crates/rbx-asset", "crates/rbxfetch"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/jub0t/rbx-tools"
+rust-version = "1.75"
