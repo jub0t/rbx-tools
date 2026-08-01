@@ -11,12 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+mod animation;
 mod avatar;
 mod error;
 mod model;
 mod thumb3d;
 mod types;
 
+pub use animation::{parse_animation, AnimAsset, Animation, PoseKey, Track};
 pub use avatar::Worn;
 pub use error::{Error, Result};
 pub use model::{scan_model, AssetRef};

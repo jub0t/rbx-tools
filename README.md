@@ -19,7 +19,7 @@ Roblox's proprietary `.mesh` binary → glTF or OBJ plus textures.
 | Crate | What it does |
 |---|---|
 | [`rbx-mesh`](crates/rbx-mesh) | Parses `FileMesh` v1.00–v7.00. No I/O, no network. Zero deps for v1–v5. |
-| [`rbx-asset`](crates/rbx-asset) | Catalog resolution, auth, downloads, and walking `.rbxm` for references. |
+| [`rbx-asset`](crates/rbx-asset) | Catalog resolution, auth, downloads, walking `.rbxm` for references, and parsing `KeyframeSequence` animations. |
 | [`rbxfetch`](crates/rbxfetch) | The CLI. |
 
 `rbx-mesh` is deliberately independent of the rest: it is the stable, reusable
@@ -72,7 +72,26 @@ failing confusingly:
 - **Layered** — modern layered clothing. The mesh is a deformable cage meant to
   wrap a body, so it looks odd standing alone — use `--thumb3d` to get it
   composited onto a mannequin instead.
+- **Animation** — emotes, mood animations, walk/idle/run cycles. No geometry,
+  but the keyframe data is parsed and exported as a glTF skeleton animation.
 - **Bundle** — several assets under one id. Pass `--bundle`.
+
+## Animations
+
+An animation asset is a `KeyframeSequence`: keyframes stamped with a time, each
+holding a tree of joint poses. `rbxfetch <animationId>` detects one by content
+(the catalog type id is not trusted), saves the raw `.rbxm`, and writes a
+`…_anim.gltf` whose node hierarchy is rebuilt from the pose tree — one
+translation and one rotation channel per joint. Blender imports it as animated
+empties named after the body parts (`LowerTorso`, `RightUpperArm`, …), ready to
+preview or retarget onto a rig such as the one `--avatar` writes.
+
+Two honest caveats. A pose stores the joint's *offset from rest*, and the rest
+pose itself belongs to the character, not the animation — so the export places
+joints at the stock R15/R6 offsets, which is exact on a standard body and an
+approximation elsewhere. And easing styles are dropped: every keyframe
+interpolates linearly. Newer curve-based animations (`CurveAnimation`, binary
+`FloatCurve` blobs) are recognised and reported but not yet decoded.
 
 ## Whole avatars and composited renders
 

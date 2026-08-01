@@ -15,7 +15,9 @@ pub enum Shape {
     Layered,
     /// Several assets under one id.
     Bundle,
-    /// Audio, animation, fonts, video.
+    /// Keyframe data posing a rig rather than geometry of its own.
+    Animation,
+    /// Audio, fonts, video.
     NonVisual,
     Unknown,
 }
@@ -32,6 +34,10 @@ impl Shape {
                  a body, so it will look odd standing alone",
             ),
             Shape::Bundle => Some("this is a bundle of several assets"),
+            Shape::Animation => Some(
+                "this is an animation: keyframe joint offsets, no geometry of its \
+                 own; it exports as a glTF skeleton animation",
+            ),
             Shape::NonVisual => Some("this asset type carries no 3D data"),
             _ => None,
         }
@@ -53,7 +59,7 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         17 => ("Head", Geometry),
         18 => ("Face", Flat),
         19 => ("Gear", Geometry),
-        24 => ("Animation", NonVisual),
+        24 => ("Animation", Animation),
         27 => ("Torso", Geometry),
         28 => ("RightArm", Geometry),
         29 => ("LeftArm", Geometry),
@@ -61,6 +67,16 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         31 => ("RightLeg", Geometry),
         32 => ("Package", Bundle),
         40 => ("MeshPart", Geometry),
+        // 48-56 are the avatar locomotion animation slots.
+        48 => ("ClimbAnimation", Animation),
+        49 => ("DeathAnimation", Animation),
+        50 => ("FallAnimation", Animation),
+        51 => ("IdleAnimation", Animation),
+        52 => ("JumpAnimation", Animation),
+        53 => ("RunAnimation", Animation),
+        54 => ("SwimAnimation", Animation),
+        55 => ("WalkAnimation", Animation),
+        56 => ("PoseAnimation", Animation),
         41 => ("HairAccessory", Geometry),
         42 => ("FaceAccessory", Geometry),
         43 => ("NeckAccessory", Geometry),
@@ -80,12 +96,12 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         66 => ("FontFamily", NonVisual),
         67 | 68 => ("EyebrowAccessory", Geometry),
         69 => ("EyelashAccessory", Geometry),
-        70 => ("MoodAnimation", NonVisual),
+        70 => ("MoodAnimation", Animation),
         71 => ("DynamicHead", Geometry),
-        73 => ("EmoteAnimation", NonVisual),
+        73 => ("EmoteAnimation", Animation),
         // 78/79 verified against the live avatar API, which reports them on
         // real characters; earlier guesses had 78 as Video.
-        78 => ("MoodAnimation", NonVisual),
+        78 => ("MoodAnimation", Animation),
         79 => ("DynamicHead", Geometry),
         _ => ("Unknown", Unknown),
     }
@@ -103,6 +119,8 @@ pub enum Role {
     /// A classic-clothing template: the UV sheet painted onto the stock avatar
     /// body. `ShirtTemplate`, `PantsTemplate`, or a T-shirt's `Graphic`.
     Clothing,
+    /// A `KeyframeSequence` asset named by an `Animation.AnimationId`.
+    Animation,
     Unknown,
 }
 
@@ -131,6 +149,7 @@ impl Role {
             "roughnessmap" => Role::Roughness,
             "metalnessmap" => Role::Metalness,
             "shirttemplate" | "pantstemplate" | "graphic" => Role::Clothing,
+            "animation" => Role::Animation,
             _ => return None,
         })
     }
@@ -144,6 +163,7 @@ impl Role {
             Role::Roughness => "roughness",
             Role::Metalness => "metalness",
             Role::Clothing => "template",
+            Role::Animation => "animation",
             Role::Unknown => "asset",
         }
     }

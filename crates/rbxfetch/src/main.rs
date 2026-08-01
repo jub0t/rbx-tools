@@ -1,5 +1,6 @@
 //! Download a Roblox catalog item and write it out as OBJ or glTF.
 
+mod anim;
 mod gltf;
 mod obj;
 mod rig;
@@ -9,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use rbx_asset::{scan_model, Blob, Client, Error as AssetError, Role, Shape};
+use rbx_asset::{
+    parse_animation, scan_model, AnimAsset, Blob, Client, Error as AssetError, Role, Shape,
+};
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -71,18 +74,27 @@ struct Args {
 }
 
 /// What a run produced. Flat assets (classic clothing, decals) succeed on
-/// images alone; everything else needs geometry.
+/// images alone, animations on exported keyframe tracks; everything else
+/// needs geometry.
 struct Written {
     meshes: usize,
     images: usize,
+    anims: usize,
     flat: bool,
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
     match run(&args) {
-        Ok(w) if w.meshes > 0 => {
-            println!("\n[done] wrote {} mesh(es) to {}", w.meshes, args.out.display());
+        Ok(w) if w.meshes > 0 || w.anims > 0 => {
+            let mut wrote = Vec::new();
+            if w.meshes > 0 {
+                wrote.push(format!("{} mesh(es)", w.meshes));
+            }
+            if w.anims > 0 {
+                wrote.push(format!("{} animation(s)", w.anims));
+            }
+            println!("\n[done] wrote {} to {}", wrote.join(" and "), args.out.display());
             ExitCode::SUCCESS
         }
         Ok(w) if w.flat && w.images > 0 => {
@@ -163,6 +175,7 @@ fn fetch_tree(
     let mut meshes: Vec<(String, u64, rbx_mesh::Mesh)> = Vec::new();
     let mut textures: BTreeMap<Role, String> = BTreeMap::new();
     let mut images = 0usize;
+    let mut anims = 0usize;
     let (mut needs_auth, mut forbidden) = (0usize, 0usize);
 
     while let Some((id, role, label, depth)) = queue.pop() {
@@ -191,10 +204,36 @@ fn fetch_tree(
         match Blob::sniff(&data) {
             kind @ (Blob::BinaryModel | Blob::XmlModel) => {
                 std::fs::write(out.join(format!("{label}_{id}.{}", kind.extension())), &data)?;
-                let refs = scan_model(&data);
-                println!("  model {id} -> {} reference(s)", refs.len());
-                for r in refs {
-                    queue.push((r.id, r.role, label.clone(), depth + 1));
+                // A model file can be an animation in disguise: an uploaded
+                // KeyframeSequence. Content decides, not the catalog type id.
+                match parse_animation(&data) {
+                    Some(AnimAsset::Keyframes(a)) => {
+                        println!(
+                            "  animation {id} \"{}\": {} joint track(s), {:.2}s{}",
+                            a.name,
+                            a.tracks.len(),
+                            a.duration,
+                            if a.looped { ", looped" } else { "" }
+                        );
+                        let p = out.join(format!("{label}_{id}_anim.gltf"));
+                        anim::write(&a, &p, args.scale)?;
+                        println!("[+] {} (skeleton animation; retarget or preview in Blender)",
+                                 name_of(&p));
+                        anims += 1;
+                    }
+                    Some(AnimAsset::Curve) => {
+                        eprintln!(
+                            "  ! {id}: curve-based animation (FloatCurve), which this tool \
+                             cannot decode yet; raw .rbxm saved"
+                        );
+                    }
+                    None => {
+                        let refs = scan_model(&data);
+                        println!("  model {id} -> {} reference(s)", refs.len());
+                        for r in refs {
+                            queue.push((r.id, r.role, label.clone(), depth + 1));
+                        }
+                    }
                 }
             }
             Blob::Mesh => {
@@ -226,10 +265,10 @@ fn fetch_tree(
     }
 
     if meshes.is_empty() {
-        if !(flat && images > 0) {
+        if anims == 0 && !(flat && images > 0) {
             explain_failure(needs_auth, forbidden, client.is_authenticated());
         }
-        return Ok(Written { meshes: 0, images, flat });
+        return Ok(Written { meshes: 0, images, anims, flat });
     }
 
     let diffuse = textures
@@ -254,7 +293,7 @@ fn fetch_tree(
     if matches!(args.format, Format::Obj | Format::Both) {
         println!("[i] import the .obj with Y up, -Z forward");
     }
-    Ok(Written { meshes: meshes.len(), images, flat })
+    Ok(Written { meshes: meshes.len(), images, anims, flat })
 }
 
 /// Download a server-composited 3D thumbnail: a user's whole avatar
@@ -330,7 +369,7 @@ fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::err
     }
     println!("[i] import the .obj files with Y up, -Z forward");
 
-    let mut written = Written { meshes: 1, images, flat: false };
+    let mut written = Written { meshes: 1, images, anims: 0, flat: false };
 
     // For avatars, also pull every worn item as its own full-quality asset.
     if args.avatar {
@@ -350,6 +389,7 @@ fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::err
                         Ok(w2) => {
                             written.meshes += w2.meshes;
                             written.images += w2.images;
+                            written.anims += w2.anims;
                         }
                         Err(e) => eprintln!("    ! {}: {e}", w.id),
                     }
