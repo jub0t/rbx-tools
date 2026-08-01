@@ -11,12 +11,16 @@
 
 #![forbid(unsafe_code)]
 
+mod avatar;
 mod error;
 mod model;
+mod thumb3d;
 mod types;
 
+pub use avatar::Worn;
 pub use error::{Error, Result};
 pub use model::{scan_model, AssetRef};
+pub use thumb3d::Thumb3d;
 pub use types::{classify, Blob, Role, Shape};
 
 use std::collections::BTreeMap;

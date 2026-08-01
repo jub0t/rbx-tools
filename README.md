@@ -67,10 +67,31 @@ failing confusingly:
 
 - **Geometry** — hats, hair, accessories, heads. What you want.
 - **Flat** — shirts, pants, t-shirts, decals. A texture painted on the stock
-  avatar; no mesh exists to extract.
+  avatar; no mesh exists, but the clothing template image is extracted and
+  labelled (`…_template_<id>.png`), and the run counts as a success.
 - **Layered** — modern layered clothing. The mesh is a deformable cage meant to
-  wrap a body, so it looks odd standing alone.
+  wrap a body, so it looks odd standing alone — use `--thumb3d` to get it
+  composited onto a mannequin instead.
 - **Bundle** — several assets under one id. Pass `--bundle`.
+
+## Whole avatars and composited renders
+
+Roblox will render a finished scene server-side — a full avatar, or a single
+item worn in place — and hand back OBJ + MTL + textures. Two flags tap that:
+
+```bash
+rbxfetch <userId> --avatar --cookie-file ~/.rbx_cookie    # a user's avatar, posed and dressed
+rbxfetch <assetId> --thumb3d --cookie-file ~/.rbx_cookie  # one item, composited on a body
+```
+
+`--avatar` treats the id as a user id and downloads their current character in
+one shot. `--thumb3d` is the answer to layered clothing: instead of the raw
+deformation cage you get the garment draped on the stock mannequin. The OBJ is
+patched with the `mtllib` line Roblox omits, MTL texture references are
+rewritten to the downloaded files, and `--scale` applies as usual.
+
+The 3D thumbnail service refuses anonymous callers outright, so these two flags
+always need `--cookie-file` (any account works).
 
 ## Building
 

@@ -2,13 +2,14 @@
 
 mod gltf;
 mod obj;
+mod rig;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use rbx_asset::{scan_model, Blob, Client, Error as AssetError, Role};
+use rbx_asset::{scan_model, Blob, Client, Error as AssetError, Role, Shape};
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -43,6 +44,16 @@ struct Args {
     #[arg(long)]
     bundle: bool,
 
+    /// Treat the id as a user id: download their avatar as Roblox renders it,
+    /// posed and fully dressed (OBJ + MTL + textures).
+    #[arg(long, conflicts_with_all = ["bundle", "thumb3d"])]
+    avatar: bool,
+
+    /// Download Roblox's server-composited 3D thumbnail of the asset instead
+    /// of its raw meshes. Shows layered clothing worn on a body.
+    #[arg(long, conflicts_with = "bundle")]
+    thumb3d: bool,
+
     #[arg(long, value_enum, default_value_t = Format::Gltf)]
     format: Format,
 
@@ -59,16 +70,32 @@ struct Args {
     max_depth: u32,
 }
 
+/// What a run produced. Flat assets (classic clothing, decals) succeed on
+/// images alone; everything else needs geometry.
+struct Written {
+    meshes: usize,
+    images: usize,
+    flat: bool,
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     match run(&args) {
-        Ok(0) => {
-            eprintln!("[!] no meshes recovered");
-            ExitCode::FAILURE
-        }
-        Ok(n) => {
-            println!("\n[done] wrote {n} mesh(es) to {}", args.out.display());
+        Ok(w) if w.meshes > 0 => {
+            println!("\n[done] wrote {} mesh(es) to {}", w.meshes, args.out.display());
             ExitCode::SUCCESS
+        }
+        Ok(w) if w.flat && w.images > 0 => {
+            println!(
+                "\n[done] wrote {} image(s) to {} (flat asset, no geometry to extract)",
+                w.images,
+                args.out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(_) => {
+            eprintln!("[!] nothing recovered");
+            ExitCode::FAILURE
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -84,7 +111,7 @@ fn load_cookie(args: &Args) -> std::io::Result<Option<String>> {
     Ok(args.cookie.clone().map(|c| c.trim().to_string()))
 }
 
-fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
+fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
     let client = Client::new(load_cookie(args)?);
 
     if client.is_authenticated() {
@@ -99,8 +126,9 @@ fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
         println!("[*] anonymous: assets uploaded in recent years will return 401");
     }
 
-    let out = args.out.join(args.id.to_string());
-    std::fs::create_dir_all(&out)?;
+    if args.avatar || args.thumb3d {
+        return run_thumb3d(&client, args);
+    }
 
     let items = client.resolve(args.id, args.bundle)?;
     for it in &items {
@@ -109,14 +137,32 @@ fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
             println!("    note: {note}");
         }
     }
+    let flat = !items.is_empty() && items.iter().all(|it| matches!(it.shape, Shape::Flat));
+    let seeds = items.iter().map(|it| (it.id, slug(&it.name))).collect();
 
-    let mut queue: Vec<(u64, Role, String, u32)> = items
-        .iter()
-        .map(|it| (it.id, Role::Unknown, slug(&it.name), 0))
+    fetch_tree(&client, seeds, &args.out.join(args.id.to_string()), args, flat)
+}
+
+/// Walk an asset tree (models → meshes and textures) into `out` and export
+/// whatever geometry it yields.
+fn fetch_tree(
+    client: &Client,
+    seeds: Vec<(u64, String)>,
+    out: &Path,
+    args: &Args,
+    flat: bool,
+) -> Result<Written, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out)?;
+
+    let mut queue: Vec<(u64, Role, String, u32)> = seeds
+        .into_iter()
+        .map(|(id, label)| (id, Role::Unknown, label, 0))
         .collect();
+
     let mut seen: HashSet<u64> = HashSet::new();
     let mut meshes: Vec<(String, u64, rbx_mesh::Mesh)> = Vec::new();
     let mut textures: BTreeMap<Role, String> = BTreeMap::new();
+    let mut images = 0usize;
     let (mut needs_auth, mut forbidden) = (0usize, 0usize);
 
     while let Some((id, role, label, depth)) = queue.pop() {
@@ -171,6 +217,7 @@ fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
                 std::fs::write(out.join(&name), &data)?;
                 println!("  image {id} -> {name}");
                 textures.entry(role).or_insert(name);
+                images += 1;
             }
             kind => {
                 std::fs::write(out.join(format!("{label}_{id}.{}", kind.extension())), &data)?;
@@ -179,8 +226,10 @@ fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
     }
 
     if meshes.is_empty() {
-        explain_failure(needs_auth, forbidden, client.is_authenticated());
-        return Ok(0);
+        if !(flat && images > 0) {
+            explain_failure(needs_auth, forbidden, client.is_authenticated());
+        }
+        return Ok(Written { meshes: 0, images, flat });
     }
 
     let diffuse = textures
@@ -205,7 +254,146 @@ fn run(args: &Args) -> Result<usize, Box<dyn std::error::Error>> {
     if matches!(args.format, Format::Obj | Format::Both) {
         println!("[i] import the .obj with Y up, -Z forward");
     }
-    Ok(meshes.len())
+    Ok(Written { meshes: meshes.len(), images, flat })
+}
+
+/// Download a server-composited 3D thumbnail: a user's whole avatar
+/// (`--avatar`) or a single asset rendered in place (`--thumb3d`).
+fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
+    let (label, fetched) = if args.avatar {
+        let name = client.user_name(args.id).unwrap_or_else(|_| "user".into());
+        println!("[*] avatar of {name} ({})", args.id);
+        (slug(&name), client.avatar_3d(args.id))
+    } else {
+        let name = client
+            .resolve(args.id, false)
+            .ok()
+            .and_then(|items| items.first().map(|it| it.name.clone()))
+            .unwrap_or_else(|| "asset".into());
+        println!("[*] 3d thumbnail of {name}");
+        (slug(&name), client.asset_3d(args.id))
+    };
+
+    let thumb = match fetched {
+        Ok(t) => t,
+        Err(e @ AssetError::NeedsAuth(_)) if !client.is_authenticated() => {
+            eprintln!(
+                "[!] the 3D thumbnail service refuses anonymous callers; pass \
+                 --cookie-file (any account works)"
+            );
+            return Err(e.into());
+        }
+        Err(e) => return Err(e.into()),
+    };
+
+    let out = args.out.join(args.id.to_string());
+    std::fs::create_dir_all(&out)?;
+
+    // Textures arrive named by CDN hash and the MTL refers to them the same
+    // way, so renaming the files means rewriting the MTL to match.
+    let mut mtl = String::from_utf8_lossy(&thumb.mtl).to_string();
+    let mut images = 0usize;
+    for (i, (hash, bytes)) in thumb.textures.iter().enumerate() {
+        let name = format!("{label}_tex{i}.{}", Blob::sniff(bytes).extension());
+        std::fs::write(out.join(&name), bytes)?;
+        mtl = mtl.replace(hash.as_str(), &name);
+        images += 1;
+    }
+
+    let mtl_name = format!("{label}_{}.mtl", args.id);
+    std::fs::write(out.join(&mtl_name), mtl.as_bytes())?;
+
+    let mut obj = String::from_utf8_lossy(&thumb.obj).to_string();
+    if !obj.contains("mtllib") {
+        obj = format!("mtllib {mtl_name}\n{obj}");
+    }
+    if (args.scale - 1.0).abs() > f32::EPSILON {
+        obj = scale_obj(&obj, args.scale);
+    }
+    let obj_name = format!("{label}_{}.obj", args.id);
+    std::fs::write(out.join(&obj_name), obj.as_bytes())?;
+
+    println!("[+] {obj_name} (+ {mtl_name} + {images} texture(s))");
+
+    // The merged OBJ's groups are the individual parts: split them out, name
+    // them, and build a posable rig from them.
+    let mut parts = rig::parse_obj(&obj);
+    if !parts.is_empty() {
+        rig::name_parts(&mut parts);
+        let mats = rig::materials(&mtl);
+        let n = rig::write_parts(&parts, &out.join("parts"), &mtl_name)?;
+        println!("[+] parts/ ({n} separate part obj(s))");
+
+        let rig_name = format!("{label}_{}_rig.gltf", args.id);
+        rig::write_rig(&parts, &out.join(&rig_name), &mats)?;
+        println!("[+] {rig_name} (skeleton + skinned parts; imports as an armature)");
+    }
+    println!("[i] import the .obj files with Y up, -Z forward");
+
+    let mut written = Written { meshes: 1, images, flat: false };
+
+    // For avatars, also pull every worn item as its own full-quality asset.
+    if args.avatar {
+        match client.avatar_wearing(args.id) {
+            Ok(worn) if !worn.is_empty() => {
+                println!("\n[*] fetching {} worn item(s) into items/", worn.len());
+                for w in &worn {
+                    let (type_name, shape) = rbx_asset::classify(w.asset_type);
+                    println!("[*] {} [{}]", w.name, type_name);
+                    if matches!(shape, Shape::NonVisual) {
+                        println!("    skipped: no 3D data");
+                        continue;
+                    }
+                    let dir = out.join("items").join(format!("{}_{}", w.id, slug(&w.name)));
+                    let seeds = vec![(w.id, slug(&w.name))];
+                    match fetch_tree(client, seeds, &dir, args, matches!(shape, Shape::Flat)) {
+                        Ok(w2) => {
+                            written.meshes += w2.meshes;
+                            written.images += w2.images;
+                        }
+                        Err(e) => eprintln!("    ! {}: {e}", w.id),
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("[!] could not list worn items: {e}"),
+        }
+    }
+
+    Ok(written)
+}
+
+/// Multiply the positions in OBJ text by `k`. Only the first three numbers of
+/// a `v` line are coordinates; anything after (vertex colours) is kept as-is.
+fn scale_obj(text: &str, k: f32) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("v ") {
+            out.push('v');
+            for (i, tok) in rest.split_whitespace().enumerate() {
+                out.push(' ');
+                match tok.parse::<f32>() {
+                    Ok(x) if i < 3 => out.push_str(&format!("{}", x * k)),
+                    _ => out.push_str(tok),
+                }
+            }
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scale_touches_only_the_three_coordinates() {
+        let scaled = scale_obj("v 1 2 3 0.5 0.5 0.5\nvn 1 0 0\nf 1 2 3\n", 2.0);
+        assert_eq!(scaled, "v 2 4 6 0.5 0.5 0.5\nvn 1 0 0\nf 1 2 3\n");
+    }
 }
 
 fn explain_failure(needs_auth: usize, forbidden: usize, authenticated: bool) {

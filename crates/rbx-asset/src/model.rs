@@ -147,6 +147,18 @@ mod tests {
         assert_eq!(Role::from_property("Whatever"), None);
     }
 
+    /// Classic clothing carries no geometry; the template image named by these
+    /// properties IS the asset. Missing them leaves the download unlabelled.
+    #[test]
+    fn classic_clothing_templates_are_recognised() {
+        assert_eq!(Role::from_property("ShirtTemplate"), Some(Role::Clothing));
+        assert_eq!(Role::from_property("PantsTemplate"), Some(Role::Clothing));
+        // T-shirts name their decal `Graphic`.
+        assert_eq!(Role::from_property("Graphic"), Some(Role::Clothing));
+        // The eventual Content-migration spelling should land in the same slot.
+        assert_eq!(Role::from_property("ShirtTemplateContent"), Some(Role::Clothing));
+    }
+
     /// A DOM reports Roblox's modern `Content`-typed names. Missing these is
     /// silent: the asset still downloads, it just loses its PBR slot and the
     /// exporter cannot wire it into a material.

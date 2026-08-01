@@ -83,7 +83,10 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         70 => ("MoodAnimation", NonVisual),
         71 => ("DynamicHead", Geometry),
         73 => ("EmoteAnimation", NonVisual),
-        78 => ("Video", NonVisual),
+        // 78/79 verified against the live avatar API, which reports them on
+        // real characters; earlier guesses had 78 as Video.
+        78 => ("MoodAnimation", NonVisual),
+        79 => ("DynamicHead", Geometry),
         _ => ("Unknown", Unknown),
     }
 }
@@ -97,6 +100,9 @@ pub enum Role {
     Normal,
     Roughness,
     Metalness,
+    /// A classic-clothing template: the UV sheet painted onto the stock avatar
+    /// body. `ShirtTemplate`, `PantsTemplate`, or a T-shirt's `Graphic`.
+    Clothing,
     Unknown,
 }
 
@@ -124,6 +130,7 @@ impl Role {
             "normalmap" => Role::Normal,
             "roughnessmap" => Role::Roughness,
             "metalnessmap" => Role::Metalness,
+            "shirttemplate" | "pantstemplate" | "graphic" => Role::Clothing,
             _ => return None,
         })
     }
@@ -136,6 +143,7 @@ impl Role {
             Role::Normal => "normal",
             Role::Roughness => "roughness",
             Role::Metalness => "metalness",
+            Role::Clothing => "template",
             Role::Unknown => "asset",
         }
     }
