@@ -20,6 +20,8 @@ use crate::Client;
 
 const AVATAR_3D: &str = "https://thumbnails.roblox.com/v1/users/avatar-3d?userId=";
 const ASSET_3D: &str = "https://thumbnails.roblox.com/v1/assets-thumbnail-3d?assetId=";
+const OUTFIT_3D: &str = "https://thumbnails.roblox.com/v1/users/outfit-3d?outfitId=";
+const OUTFIT: &str = "https://avatar.roblox.com/v1/outfits/";
 const USERS: &str = "https://users.roblox.com/v1/users/";
 
 /// A downloaded 3D thumbnail: geometry, material library, textures.
@@ -48,6 +50,20 @@ impl Client {
     /// Download the composited 3D thumbnail of a catalog asset.
     pub fn asset_3d(&self, asset_id: u64) -> Result<Thumb3d> {
         self.thumb3d(&format!("{ASSET_3D}{asset_id}"), asset_id)
+    }
+
+    /// Download a saved outfit as Roblox composites it.
+    ///
+    /// The same render an avatar gets, but for a costume nobody is wearing, so
+    /// a wardrobe of looks can be pulled without touching the live avatar.
+    pub fn outfit_3d(&self, outfit_id: u64) -> Result<Thumb3d> {
+        self.thumb3d(&format!("{OUTFIT_3D}{outfit_id}"), outfit_id)
+    }
+
+    /// Name of a saved outfit, for labelling output files.
+    pub fn outfit_name(&self, outfit_id: u64) -> Result<String> {
+        let v = self.get_json(&format!("{OUTFIT}{outfit_id}/details"), outfit_id)?;
+        Ok(v["name"].as_str().unwrap_or("outfit").to_string())
     }
 
     fn thumb3d(&self, url: &str, id: u64) -> Result<Thumb3d> {

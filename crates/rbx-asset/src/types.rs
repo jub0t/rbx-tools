@@ -30,8 +30,9 @@ impl Shape {
                  and no geometry",
             ),
             Shape::Layered => Some(
-                "this is layered clothing: the mesh is a deformable cage meant to wrap \
-                 a body, so it will look odd standing alone",
+                "this is layered clothing: a garment mesh plus the deformation cages \
+                 that wrap it onto a body, so it will look hollow standing alone; \
+                 --thumb3d renders it worn instead",
             ),
             Shape::Bundle => Some("this is a bundle of several assets"),
             Shape::Animation => Some(
@@ -52,7 +53,9 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         2 => ("T-Shirt", Flat),
         3 => ("Audio", NonVisual),
         4 => ("Mesh", Geometry),
+        5 => ("Lua", NonVisual),
         8 => ("Hat", Geometry),
+        10 => ("Model", Geometry),
         11 => ("Shirt", Flat),
         12 => ("Pants", Flat),
         13 => ("Decal", Flat),
@@ -66,6 +69,8 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         30 => ("LeftLeg", Geometry),
         31 => ("RightLeg", Geometry),
         32 => ("Package", Bundle),
+        38 => ("Plugin", NonVisual),
+        39 => ("SolidModel", Geometry),
         40 => ("MeshPart", Geometry),
         // 48-56 are the avatar locomotion animation slots.
         48 => ("ClimbAnimation", Animation),
@@ -84,26 +89,57 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
         45 => ("FrontAccessory", Geometry),
         46 => ("BackAccessory", Geometry),
         47 => ("WaistAccessory", Geometry),
-        57 => ("TShirtAccessory", Layered),
-        58 => ("ShirtAccessory", Layered),
-        59 => ("PantsAccessory", Layered),
-        60 => ("JacketAccessory", Layered),
-        61 => ("SweaterAccessory", Layered),
-        62 => ("ShortsAccessory", Layered),
-        63 => ("LeftShoeAccessory", Layered),
-        64 => ("RightShoeAccessory", Layered),
-        65 => ("DressSkirtAccessory", Layered),
-        66 => ("FontFamily", NonVisual),
-        67 | 68 => ("EyebrowAccessory", Geometry),
-        69 => ("EyelashAccessory", Geometry),
-        70 => ("MoodAnimation", Animation),
-        71 => ("DynamicHead", Geometry),
-        73 => ("EmoteAnimation", Animation),
-        // 78/79 verified against the live avatar API, which reports them on
-        // real characters; earlier guesses had 78 as Video.
+        57 => ("EarAccessory", Geometry),
+        58 => ("EyeAccessory", Geometry),
+        61 => ("EmoteAnimation", Animation),
+        62 => ("Video", NonVisual),
+        // 64-72 are the layered clothing family. These numbers are the ones
+        // `Enum.AssetType` actually uses; the range is easy to get wrong
+        // because the accessory blocks either side of it are contiguous while
+        // this one is not (59, 60 and 63 are unassigned).
+        64 => ("TShirtAccessory", Layered),
+        65 => ("ShirtAccessory", Layered),
+        66 => ("PantsAccessory", Layered),
+        67 => ("JacketAccessory", Layered),
+        68 => ("SweaterAccessory", Layered),
+        69 => ("ShortsAccessory", Layered),
+        70 => ("LeftShoeAccessory", Layered),
+        71 => ("RightShoeAccessory", Layered),
+        72 => ("DressSkirtAccessory", Layered),
+        73 => ("FontFamily", NonVisual),
+        74 => ("FontFace", NonVisual),
+        75 => ("MeshHiddenSurfaceRemoval", Geometry),
+        76 => ("EyebrowAccessory", Geometry),
+        77 => ("EyelashAccessory", Geometry),
+        // 78/79 were verified against the live avatar API, which reports them
+        // on real characters; they are what pinned the rest of this range.
         78 => ("MoodAnimation", Animation),
         79 => ("DynamicHead", Geometry),
+        80 => ("CodeSnippet", NonVisual),
+        81 => ("AdsVideo", NonVisual),
         _ => ("Unknown", Unknown),
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    /// The layered clothing block is the easy one to shift, because the
+    /// accessory ranges either side of it are contiguous and this one is not.
+    /// 67 is a real live id: "Black Suit (Open) 1.0", asset 12739938322.
+    #[test]
+    fn layered_clothing_ids_match_the_live_catalog() {
+        assert_eq!(classify(67), ("JacketAccessory", Shape::Layered));
+        assert_eq!(classify(64), ("TShirtAccessory", Shape::Layered));
+        assert_eq!(classify(72), ("DressSkirtAccessory", Shape::Layered));
+        // The neighbours that anchor the range.
+        assert_eq!(classify(58), ("EyeAccessory", Shape::Geometry));
+        assert_eq!(classify(76), ("EyebrowAccessory", Shape::Geometry));
+        assert_eq!(classify(78), ("MoodAnimation", Shape::Animation));
+        assert_eq!(classify(79), ("DynamicHead", Shape::Geometry));
+        // Unassigned gaps inside the range must not be guessed at.
+        assert_eq!(classify(63).1, Shape::Unknown);
     }
 }
 
@@ -111,6 +147,11 @@ pub fn classify(id: u32) -> (&'static str, Shape) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Role {
     Mesh,
+    /// A layered-clothing deformation cage: `WrapLayer.CageMeshId` (the garment
+    /// cage) or `WrapLayer.ReferenceMeshId` (the body it was fitted to). Both
+    /// are low-poly control hulls used to wrap the garment onto a character,
+    /// not geometry anyone wants to look at.
+    Cage,
     Texture,
     BaseColor,
     Normal,
@@ -143,6 +184,9 @@ impl Role {
 
         Some(match stem {
             "mesh" | "basemesh" => Role::Mesh,
+            // `TemporaryCageMesh` is the in-progress spelling Studio writes
+            // while an item is still being fitted; it names the same thing.
+            "cagemesh" | "temporarycagemesh" | "referencemesh" => Role::Cage,
             "texture" | "texturepack" => Role::Texture,
             "colormap" => Role::BaseColor,
             "normalmap" => Role::Normal,
@@ -157,6 +201,7 @@ impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Mesh => "mesh",
+            Role::Cage => "cage",
             Role::Texture => "texture",
             Role::BaseColor => "basecolor",
             Role::Normal => "normal",

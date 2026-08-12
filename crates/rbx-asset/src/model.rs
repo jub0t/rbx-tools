@@ -159,6 +159,19 @@ mod tests {
         assert_eq!(Role::from_property("ShirtTemplateContent"), Some(Role::Clothing));
     }
 
+    /// A layered garment's cages are `.mesh` files that parse and export just
+    /// like the garment, so nothing downstream can tell them apart once the
+    /// referencing property name is lost.
+    #[test]
+    fn wraplayer_cages_are_separated_from_the_garment_mesh() {
+        assert_eq!(Role::from_property("CageMeshId"), Some(Role::Cage));
+        assert_eq!(Role::from_property("CageMeshContent"), Some(Role::Cage));
+        assert_eq!(Role::from_property("ReferenceMeshContent"), Some(Role::Cage));
+        assert_eq!(Role::from_property("TemporaryCageMeshId"), Some(Role::Cage));
+        // The garment itself must stay a plain mesh.
+        assert_eq!(Role::from_property("MeshContent"), Some(Role::Mesh));
+    }
+
     /// A DOM reports Roblox's modern `Content`-typed names. Missing these is
     /// silent: the asset still downloads, it just loses its PBR slot and the
     /// exporter cannot wire it into a material.

@@ -49,13 +49,19 @@ struct Args {
 
     /// Treat the id as a user id: download their avatar as Roblox renders it,
     /// posed and fully dressed (OBJ + MTL + textures).
-    #[arg(long, conflicts_with_all = ["bundle", "thumb3d"])]
+    #[arg(long, conflicts_with_all = ["bundle", "thumb3d", "outfit"])]
     avatar: bool,
 
     /// Download Roblox's server-composited 3D thumbnail of the asset instead
     /// of its raw meshes. Shows layered clothing worn on a body.
     #[arg(long, conflicts_with = "bundle")]
     thumb3d: bool,
+
+    /// Treat the id as a saved outfit id and download that costume composited,
+    /// without disturbing the live avatar. The body texture it returns is the
+    /// sheet Roblox itself paints clothing onto.
+    #[arg(long, conflicts_with_all = ["bundle", "thumb3d"])]
+    outfit: bool,
 
     #[arg(long, value_enum, default_value_t = Format::Gltf)]
     format: Format,
@@ -67,6 +73,12 @@ struct Args {
     /// Keep Roblox's top-down V coordinate in OBJ output.
     #[arg(long)]
     no_flip_uv: bool,
+
+    /// Also export layered clothing's deformation cages as geometry. They are
+    /// saved as raw `.mesh` either way; this only adds the glTF/OBJ conversion,
+    /// which is of interest when refitting an item, not when rendering it.
+    #[arg(long)]
+    cages: bool,
 
     /// How many levels of model references to follow.
     #[arg(long, default_value_t = 4)]
@@ -138,7 +150,7 @@ fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
         println!("[*] anonymous: assets uploaded in recent years will return 401");
     }
 
-    if args.avatar || args.thumb3d {
+    if args.avatar || args.thumb3d || args.outfit {
         return run_thumb3d(&client, args);
     }
 
@@ -172,10 +184,11 @@ fn fetch_tree(
         .collect();
 
     let mut seen: HashSet<u64> = HashSet::new();
-    let mut meshes: Vec<(String, u64, rbx_mesh::Mesh)> = Vec::new();
+    let mut meshes: Vec<(String, rbx_mesh::Mesh)> = Vec::new();
     let mut textures: BTreeMap<Role, String> = BTreeMap::new();
     let mut images = 0usize;
     let mut anims = 0usize;
+    let mut cages = 0usize;
     let (mut needs_auth, mut forbidden) = (0usize, 0usize);
 
     while let Some((id, role, label, depth)) = queue.pop() {
@@ -237,16 +250,32 @@ fn fetch_tree(
                 }
             }
             Blob::Mesh => {
-                std::fs::write(out.join(format!("{label}_{id}.mesh")), &data)?;
+                // A layered garment ships its deformation cages alongside the
+                // mesh you actually want. They are the same file format and
+                // roughly the same size, so only the property that referenced
+                // them tells the two apart.
+                let is_cage = role == Role::Cage;
+                let stem = if is_cage {
+                    format!("{label}_cage_{id}")
+                } else {
+                    format!("{label}_{id}")
+                };
+                std::fs::write(out.join(format!("{stem}.mesh")), &data)?;
                 match rbx_mesh::parse(&data) {
                     Ok(m) => {
                         println!(
-                            "  mesh {id} v{}: {} verts / {} tris",
+                            "  {} {id} v{}: {} verts / {} tris",
+                            if is_cage { "cage" } else { "mesh" },
                             m.version,
                             m.vertices.len(),
                             m.lod0().len()
                         );
-                        meshes.push((label.clone(), id, m));
+                        if is_cage {
+                            cages += 1;
+                        }
+                        if !is_cage || args.cages {
+                            meshes.push((stem, m));
+                        }
                     }
                     Err(e) => eprintln!("  ! mesh {id}: {e}"),
                 }
@@ -265,7 +294,13 @@ fn fetch_tree(
     }
 
     if meshes.is_empty() {
-        if anims == 0 && !(flat && images > 0) {
+        if cages > 0 && !args.cages {
+            eprintln!(
+                "[!] only deformation cages were recovered ({cages} of them), and the \
+                 garment mesh itself was not. Pass --cages to export them anyway, or \
+                 --thumb3d to get the item rendered on a body."
+            );
+        } else if anims == 0 && !(flat && images > 0) {
             explain_failure(needs_auth, forbidden, client.is_authenticated());
         }
         return Ok(Written { meshes: 0, images, anims, flat });
@@ -276,8 +311,7 @@ fn fetch_tree(
         .or_else(|| textures.get(&Role::BaseColor))
         .cloned();
 
-    for (label, id, mesh) in &meshes {
-        let stem = format!("{label}_{id}");
+    for (stem, mesh) in &meshes {
         if matches!(args.format, Format::Obj | Format::Both) {
             let p = out.join(format!("{stem}.obj"));
             obj::write(mesh, &p, diffuse.as_deref(), !args.no_flip_uv, args.scale)?;
@@ -290,6 +324,19 @@ fn fetch_tree(
         }
     }
 
+    if cages > 0 {
+        if args.cages {
+            println!("[i] {cages} cage mesh(es) exported alongside the garment");
+        } else {
+            println!(
+                "[i] {cages} deformation cage(s) saved as raw .mesh but not exported; \
+                 pass --cages if you want them"
+            );
+        }
+        println!("[i] this is layered clothing: the garment is modelled flat around a \
+                  reference body, so it will look hollow until it is wrapped onto one. \
+                  --thumb3d renders it worn instead.");
+    }
     if matches!(args.format, Format::Obj | Format::Both) {
         println!("[i] import the .obj with Y up, -Z forward");
     }
@@ -297,12 +344,17 @@ fn fetch_tree(
 }
 
 /// Download a server-composited 3D thumbnail: a user's whole avatar
-/// (`--avatar`) or a single asset rendered in place (`--thumb3d`).
+/// (`--avatar`), a saved outfit (`--outfit`), or a single asset rendered in
+/// place (`--thumb3d`).
 fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
     let (label, fetched) = if args.avatar {
         let name = client.user_name(args.id).unwrap_or_else(|_| "user".into());
         println!("[*] avatar of {name} ({})", args.id);
         (slug(&name), client.avatar_3d(args.id))
+    } else if args.outfit {
+        let name = client.outfit_name(args.id).unwrap_or_else(|_| "outfit".into());
+        println!("[*] outfit \"{name}\" ({})", args.id);
+        (slug(&name), client.outfit_3d(args.id))
     } else {
         let name = client
             .resolve(args.id, false)
@@ -353,6 +405,13 @@ fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::err
     std::fs::write(out.join(&obj_name), obj.as_bytes())?;
 
     println!("[+] {obj_name} (+ {mtl_name} + {images} texture(s))");
+
+    // The first texture of a whole-body composite is the body sheet: every
+    // piece of clothing already re-cut into Roblox's own layout. Rig addons
+    // unwrap to that layout, so it drops straight in as the body material.
+    if (args.avatar || args.outfit) && images > 0 {
+        println!("[i] {label}_tex0.* is the composited body texture (clothing baked in)");
+    }
 
     // The merged OBJ's groups are the individual parts: split them out, name
     // them, and build a posable rig from them.

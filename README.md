@@ -69,12 +69,33 @@ failing confusingly:
 - **Flat** — shirts, pants, t-shirts, decals. A texture painted on the stock
   avatar; no mesh exists, but the clothing template image is extracted and
   labelled (`…_template_<id>.png`), and the run counts as a success.
-- **Layered** — modern layered clothing. The mesh is a deformable cage meant to
-  wrap a body, so it looks odd standing alone — use `--thumb3d` to get it
-  composited onto a mannequin instead.
+- **Layered** — modern layered clothing (shirts, jackets, shoes, skirts). See
+  below; `--thumb3d` composites it onto a mannequin.
 - **Animation** — emotes, mood animations, walk/idle/run cycles. No geometry,
   but the keyframe data is parsed and exported as a glTF skeleton animation.
 - **Bundle** — several assets under one id. Pass `--bundle`.
+
+## Layered clothing
+
+A layered garment is an `Accessory` holding three meshes, not one. The `MeshPart`
+carries the garment you want, and a `WrapLayer` beside it carries two low-poly
+control hulls — `CageMeshId`, the garment's own cage, and `ReferenceMeshId`, the
+body it was fitted to. Roblox deforms the first onto the second at wear time.
+
+The cages are the same file format and roughly the same vertex count as the
+garment, so nothing downstream distinguishes them once the referencing property
+name is lost. `rbxfetch` tracks that name: cages are saved as raw
+`…_cage_<id>.mesh` and skipped by the exporter, leaving one glTF that is the
+actual garment with its full PBR material.
+
+```bash
+rbxfetch <id> --cages     # also export the cages, for refitting work
+rbxfetch <id> --thumb3d   # the garment already draped on a body
+```
+
+Standing alone the garment is hollow — it is modelled as a shell around a
+reference body that is not included. That is correct, not a broken export; it
+only closes up once something wraps it.
 
 ## Animations
 
@@ -100,14 +121,26 @@ item worn in place — and hand back OBJ + MTL + textures. Two flags tap that:
 
 ```bash
 rbxfetch <userId> --avatar --cookie-file ~/.rbx_cookie    # a user's avatar, posed and dressed
+rbxfetch <outfitId> --outfit --cookie-file ~/.rbx_cookie  # a saved outfit, nobody wearing it
 rbxfetch <assetId> --thumb3d --cookie-file ~/.rbx_cookie  # one item, composited on a body
 ```
 
 `--avatar` treats the id as a user id and downloads their current character in
-one shot. `--thumb3d` is the answer to layered clothing: instead of the raw
-deformation cage you get the garment draped on the stock mannequin. The OBJ is
-patched with the `mtllib` line Roblox omits, MTL texture references are
-rewritten to the downloaded files, and `--scale` applies as usual.
+one shot. `--outfit` does the same for a saved outfit, so a wardrobe of looks
+can be pulled without disturbing the live avatar. `--thumb3d` is the answer to
+layered clothing: instead of the raw deformation cage you get the garment draped
+on the stock mannequin. The OBJ is patched with the `mtllib` line Roblox omits,
+MTL texture references are rewritten to the downloaded files, and `--scale`
+applies as usual.
+
+For whole-body composites the first texture is the **body sheet**: every worn
+garment already re-cut into Roblox's own UV layout. Rig addons unwrap to that
+same layout, so it drops in as the body material with no remapping — which makes
+it, not the 585×559 clothing template, the thing to feed a Blender rig.
+
+Note that outfits are ownership-gated at the far end: Roblox will not let an
+account put clothing it does not own into an outfit, so a look you want
+composited has to be one you own or one somebody is already wearing.
 
 The 3D thumbnail service refuses anonymous callers outright, so these two flags
 always need `--cookie-file` (any account works).
