@@ -26,6 +26,12 @@ target/
 /rbx_assets
 /rust_out
 
+# Local avatar look configs
+/looks
+
+# macOS metadata
+.DS_Store
+
 # Python reference implementation
 __pycache__/
 *.pyc
