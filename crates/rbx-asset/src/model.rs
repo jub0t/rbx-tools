@@ -74,7 +74,7 @@ fn dedupe(mut found: Vec<AssetRef>) -> Vec<AssetRef> {
     found
 }
 
-fn as_text(value: &Variant) -> Option<String> {
+pub(crate) fn as_text(value: &Variant) -> Option<String> {
     match value {
         Variant::String(s) => Some(s.clone()),
         // Content is how asset URIs are typed; its Debug form always contains
@@ -86,7 +86,7 @@ fn as_text(value: &Variant) -> Option<String> {
 }
 
 /// Pull an asset id out of any of the URI spellings Roblox has used.
-fn extract_id(text: &str) -> Option<u64> {
+pub(crate) fn extract_id(text: &str) -> Option<u64> {
     const MARKERS: [&str; 3] = ["rbxassetid://", "roblox.com/asset/?id=", "?id="];
     for marker in MARKERS {
         if let Some(pos) = text.find(marker) {

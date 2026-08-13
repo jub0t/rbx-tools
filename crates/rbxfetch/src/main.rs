@@ -4,6 +4,7 @@ mod anim;
 mod gltf;
 mod obj;
 mod rig;
+mod scene_gltf;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -179,9 +180,12 @@ fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
         }
     }
     let flat = !items.is_empty() && items.iter().all(|it| matches!(it.shape, Shape::Flat));
+    // Store models (and Places) carry their geometry as placed Parts inside
+    // the .rbxm itself, so those get the assembled-scene treatment.
+    let want_scene = items.iter().any(|it| matches!(it.type_name, "Model" | "Place"));
     let seeds = items.iter().map(|it| (it.id, slug(&it.name))).collect();
 
-    fetch_tree(&client, seeds, &args.out.join(id.to_string()), args, flat)
+    fetch_tree(&client, seeds, &args.out.join(id.to_string()), args, flat, want_scene)
 }
 
 /// Walk an asset tree (models → meshes and textures) into `out` and export
@@ -192,6 +196,7 @@ fn fetch_tree(
     out: &Path,
     args: &Args,
     flat: bool,
+    want_scene: bool,
 ) -> Result<Written, Box<dyn std::error::Error>> {
     std::fs::create_dir_all(out)?;
 
@@ -199,10 +204,17 @@ fn fetch_tree(
         .into_iter()
         .map(|(id, label)| (id, Role::Unknown, label, 0))
         .collect();
+    let root_label = queue
+        .first()
+        .map(|(_, _, l, _)| l.clone())
+        .unwrap_or_else(|| "scene".into());
 
     let mut seen: HashSet<u64> = HashSet::new();
     let mut meshes: Vec<(String, rbx_mesh::Mesh)> = Vec::new();
     let mut textures: BTreeMap<Role, String> = BTreeMap::new();
+    let mut scene: Option<rbx_asset::Scene> = None;
+    let mut mesh_by_id: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut texture_by_id: BTreeMap<u64, String> = BTreeMap::new();
     let mut images = 0usize;
     let mut anims = 0usize;
     let mut cages = 0usize;
@@ -258,6 +270,17 @@ fn fetch_tree(
                         );
                     }
                     None => {
+                        // The root model of a store item is itself a scene:
+                        // its Parts are the geometry, placed by CFrame.
+                        if want_scene && depth == 0 && scene.is_none() {
+                            match rbx_asset::parse_scene(&data) {
+                                Some(s) if !s.parts.is_empty() => {
+                                    println!("  scene: {} placed part(s)", s.parts.len());
+                                    scene = Some(s);
+                                }
+                                _ => {}
+                            }
+                        }
                         let refs = scan_model(&data);
                         println!("  model {id} -> {} reference(s)", refs.len());
                         for r in refs {
@@ -291,6 +314,9 @@ fn fetch_tree(
                             cages += 1;
                         }
                         if !is_cage || args.cages {
+                            if !is_cage {
+                                mesh_by_id.insert(id, meshes.len());
+                            }
                             meshes.push((stem, m));
                         }
                     }
@@ -301,6 +327,7 @@ fn fetch_tree(
                 let name = format!("{label}_{}_{id}.{}", role.as_str(), kind.extension());
                 std::fs::write(out.join(&name), &data)?;
                 println!("  image {id} -> {name}");
+                texture_by_id.insert(id, name.clone());
                 textures.entry(role).or_insert(name);
                 images += 1;
             }
@@ -310,7 +337,49 @@ fn fetch_tree(
         }
     }
 
+    // Assembled scene first: for store models this IS the asset, and it works
+    // even when there was no mesh to download because the model is plain Parts.
+    let mut scene_placed = 0usize;
+    if let Some(sc) = &scene {
+        let by_id: BTreeMap<u64, &rbx_mesh::Mesh> = mesh_by_id
+            .iter()
+            .filter_map(|(&id, &i)| meshes.get(i).map(|(_, m)| (id, m)))
+            .collect();
+        let p = out.join(format!("{root_label}_scene.gltf"));
+        match scene_gltf::write(sc, &p, &by_id, &texture_by_id, args.scale) {
+            Ok(st) => {
+                scene_placed = st.placed;
+                if st.placed > 0 {
+                    println!("[+] {} ({} placed part(s), assembled)", name_of(&p), st.placed);
+                }
+                if st.missing_meshes > 0 {
+                    eprintln!(
+                        "[!] {} part(s) skipped: their mesh assets did not download",
+                        st.missing_meshes
+                    );
+                }
+            }
+            Err(e) => eprintln!("[!] scene export failed: {e}"),
+        }
+        if sc.unions > 0 {
+            println!(
+                "[i] {} union part(s) skipped: CSG geometry is not stored in the \
+                 model file",
+                sc.unions
+            );
+        }
+        if sc.trusses > 0 {
+            println!("[i] {} truss part(s) approximated as solid blocks", sc.trusses);
+        }
+        if scene_placed > 0 && matches!(args.format, Format::Obj) {
+            println!("[i] the assembled scene is glTF-only; loose meshes follow your --format");
+        }
+    }
+
     if meshes.is_empty() {
+        if scene_placed > 0 {
+            return Ok(Written { meshes: 1, images, anims, flat });
+        }
         if cages > 0 && !args.cages {
             eprintln!(
                 "[!] only deformation cages were recovered ({cages} of them), and the \
@@ -357,7 +426,12 @@ fn fetch_tree(
     if matches!(args.format, Format::Obj | Format::Both) {
         println!("[i] import the .obj with Y up, -Z forward");
     }
-    Ok(Written { meshes: meshes.len(), images, anims, flat })
+    Ok(Written {
+        meshes: meshes.len() + usize::from(scene_placed > 0),
+        images,
+        anims,
+        flat,
+    })
 }
 
 /// Download a server-composited 3D thumbnail: a user's whole avatar
@@ -412,7 +486,7 @@ fn run_thumb3d(client: &Client, args: &Args, id: u64) -> Result<Written, Box<dyn
                     }
                     let dir = out.join("items").join(format!("{}_{}", w.id, slug(&w.name)));
                     let seeds = vec![(w.id, slug(&w.name))];
-                    match fetch_tree(client, seeds, &dir, args, matches!(shape, Shape::Flat)) {
+                    match fetch_tree(client, seeds, &dir, args, matches!(shape, Shape::Flat), false) {
                         Ok(w2) => {
                             written.meshes += w2.meshes;
                             written.images += w2.images;

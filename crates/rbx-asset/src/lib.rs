@@ -16,6 +16,7 @@ mod avatar;
 mod error;
 mod model;
 mod render;
+mod scene;
 mod thumb3d;
 mod types;
 
@@ -23,6 +24,7 @@ pub use animation::{parse_animation, AnimAsset, Animation, PoseKey, Track};
 pub use avatar::Worn;
 pub use error::{Error, Result};
 pub use model::{scan_model, AssetRef};
+pub use scene::{parse_scene, DecalRef, Geom, Scene, ScenePart};
 pub use render::{AssetEntry, BodyColors, BuildConfig, Scale};
 pub use thumb3d::Thumb3d;
 pub use types::{classify, Blob, Role, Shape};

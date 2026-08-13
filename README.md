@@ -45,6 +45,28 @@ tool validates it up front and tells you who you are logged in as, because an
 expired cookie otherwise looks exactly like a missing one, twenty failed requests
 later.
 
+## Store / toolbox models
+
+Free Creator Store models (`create.roblox.com/store/asset/...`) get the
+**assembled-scene** treatment: the `.rbxm` is parsed as a scene, and every
+visible part is exported placed by its CFrame into a single
+`<name>_scene.gltf` — alongside the loose meshes.
+
+That covers geometry that never existed as a downloadable asset:
+
+- **Part primitives** — blocks, wedges, corner wedges, cylinders, balls —
+  generated from `Size`, with part colour and transparency as materials.
+- **Decals and Textures** on block faces, as per-face materials. Tiled
+  `Texture` instances keep their `StudsPerTile` repeat via
+  `KHR_texture_transform` (Blender imports it as a UV-scale mapping node).
+- **MeshParts** stretched to their part size, and classic `SpecialMesh`
+  parts at their mesh scale.
+
+Two approximations to know about: **unions** (CSG) are skipped, because
+their geometry lives in an obfuscated editor blob rather than the model
+file — the raw `.rbxm`s are still saved — and **truss parts** export as
+solid blocks.
+
 ## Output formats
 
 **glTF is the default and the better choice.** Roblox and glTF agree on
