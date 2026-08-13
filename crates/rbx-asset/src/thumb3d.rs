@@ -94,7 +94,13 @@ impl Client {
         let payload_url = payload_url.ok_or_else(|| {
             Error::Http(format!("3d thumbnail for {id} still rendering; retry shortly"))
         })?;
+        self.payload_to_thumb(&payload_url, id)
+    }
 
+    /// Download the geometry a 3D-thumbnail payload URL points to. Shared
+    /// with the avatar-render flow, which reaches the same payload format
+    /// through a POST instead.
+    pub(crate) fn payload_to_thumb(&self, payload_url: &str, id: u64) -> Result<Thumb3d> {
         let payload: serde_json::Value =
             serde_json::from_slice(&self.get(&payload_url, id)?)
                 .map_err(|e| Error::Decode(e.to_string()))?;

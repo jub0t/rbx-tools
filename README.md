@@ -123,6 +123,7 @@ item worn in place — and hand back OBJ + MTL + textures. Two flags tap that:
 rbxfetch <userId> --avatar --cookie-file ~/.rbx_cookie    # a user's avatar, posed and dressed
 rbxfetch <outfitId> --outfit --cookie-file ~/.rbx_cookie  # a saved outfit, nobody wearing it
 rbxfetch <assetId> --thumb3d --cookie-file ~/.rbx_cookie  # one item, composited on a body
+rbxfetch --build look.json --cookie-file ~/.rbx_cookie    # a look nobody is wearing, from JSON
 ```
 
 `--avatar` treats the id as a user id and downloads their current character in
@@ -140,10 +141,54 @@ it, not the 585×559 clothing template, the thing to feed a Blender rig.
 
 Note that outfits are ownership-gated at the far end: Roblox will not let an
 account put clothing it does not own into an outfit, so a look you want
-composited has to be one you own or one somebody is already wearing.
+composited has to be one you own or one somebody is already wearing — or one
+described to `--build`, which sidesteps outfits entirely.
 
-The 3D thumbnail service refuses anonymous callers outright, so these two flags
+The 3D thumbnail service refuses anonymous callers outright, so these flags
 always need `--cookie-file` (any account works).
+
+## Building a character from a config
+
+`--build` composites a character that exists nowhere: no user wearing it, no
+saved outfit, no ownership. Describe the look in JSON and the same render
+pipeline as `--outfit` runs on it — full OBJ + MTL + textures, split part
+meshes, and a posable rig glTF:
+
+```bash
+rbxfetch --build look.json --cookie-file ~/.rbx_cookie
+```
+
+```json
+{
+  "name": "my look",
+  "avatarType": "R15",
+  "assets": [
+    607785314,
+    398633812,
+    { "id": 14521029651, "order": 2 }
+  ],
+  "bodyColors": { "head": "#F3B700", "torso": "#F3B700" },
+  "scale": { "height": 1.0, "width": 0.9, "proportion": 0.0, "bodyType": 0.0 }
+}
+```
+
+Only `assets` is required: catalog ids for clothing, accessories, faces, and
+body parts alike. The object form takes layered-clothing metadata (`order`,
+innermost first, and `puffiness`). `bodyColors` are hex strings per body part
+(`head`, `torso`, `leftArm`, `rightArm`, `leftLeg`, `rightLeg`; unset parts
+fall back to grey), and `scale` holds the avatar-editor sliders. Anything not
+listed — a missing head, no shirt — falls back to the default blocky body.
+
+This is the endpoint behind the catalog's try-on button
+(`POST avatar.roblox.com/v1/avatar/render`, with the avatar definition inlined
+in the request), which is why ownership never enters into it. The practical
+payoff is the body sheet described above: `…_tex0.png` arrives with the classic
+clothing you listed already composited onto the skin colors you chose — a
+finished texture for a Blender rig, generated from nothing but a JSON file.
+
+The scratch-outfit route you might expect (`v1–v3/outfits/create`, render,
+delete) does *not* work for this, and the tool deliberately avoids it: outfit
+creation rejects any asset the account does not own.
 
 ## Building
 

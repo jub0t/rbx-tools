@@ -15,6 +15,7 @@ mod animation;
 mod avatar;
 mod error;
 mod model;
+mod render;
 mod thumb3d;
 mod types;
 
@@ -22,6 +23,7 @@ pub use animation::{parse_animation, AnimAsset, Animation, PoseKey, Track};
 pub use avatar::Worn;
 pub use error::{Error, Result};
 pub use model::{scan_model, AssetRef};
+pub use render::{AssetEntry, BodyColors, BuildConfig, Scale};
 pub use thumb3d::Thumb3d;
 pub use types::{classify, Blob, Role, Shape};
 
@@ -54,6 +56,8 @@ pub struct Identity {
 pub struct Client {
     agent: ureq::Agent,
     cookie: Option<String>,
+    /// CSRF token minted by the first rejected write, reused for later ones.
+    csrf: std::sync::Mutex<Option<String>>,
 }
 
 impl Client {
@@ -61,6 +65,7 @@ impl Client {
         Client {
             agent: ureq::Agent::new_with_defaults(),
             cookie: cookie.filter(|c| !c.trim().is_empty()),
+            csrf: std::sync::Mutex::new(None),
         }
     }
 

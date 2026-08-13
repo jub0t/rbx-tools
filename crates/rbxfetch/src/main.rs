@@ -28,7 +28,8 @@ enum Format {
 #[command(name = "rbxfetch", version, about = "Fetch Roblox 3D assets for Blender")]
 struct Args {
     /// Catalog item, asset, or bundle id.
-    id: u64,
+    #[arg(required_unless_present = "build")]
+    id: Option<u64>,
 
     /// Output directory.
     #[arg(long, default_value = "./rbx_assets")]
@@ -62,6 +63,16 @@ struct Args {
     /// sheet Roblox itself paints clothing onto.
     #[arg(long, conflicts_with_all = ["bundle", "thumb3d"])]
     outfit: bool,
+
+    /// Build a character from a JSON config (asset ids, body colors, scales)
+    /// and download it composited: a posable rig plus the body texture with
+    /// clothing already baked in. Rendered server-side by the same service
+    /// behind the catalog's try-on, so no user has to wear any of it, the
+    /// account does not need to own anything, and nothing is created on it.
+    /// Needs a cookie like the other 3D renders.
+    #[arg(long, value_name = "CONFIG.json",
+          conflicts_with_all = ["id", "bundle", "avatar", "thumb3d", "outfit"])]
+    build: Option<PathBuf>,
 
     #[arg(long, value_enum, default_value_t = Format::Gltf)]
     format: Format,
@@ -150,11 +161,17 @@ fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
         println!("[*] anonymous: assets uploaded in recent years will return 401");
     }
 
-    if args.avatar || args.thumb3d || args.outfit {
-        return run_thumb3d(&client, args);
+    if let Some(cfg_path) = &args.build {
+        return run_build(&client, cfg_path, args);
     }
 
-    let items = client.resolve(args.id, args.bundle)?;
+    let id = args.id.expect("clap requires an id unless --build is given");
+
+    if args.avatar || args.thumb3d || args.outfit {
+        return run_thumb3d(&client, args, id);
+    }
+
+    let items = client.resolve(id, args.bundle)?;
     for it in &items {
         println!("[*] {} [{}]", it.name, it.type_name);
         if let Some(note) = it.shape.explain() {
@@ -164,7 +181,7 @@ fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
     let flat = !items.is_empty() && items.iter().all(|it| matches!(it.shape, Shape::Flat));
     let seeds = items.iter().map(|it| (it.id, slug(&it.name))).collect();
 
-    fetch_tree(&client, seeds, &args.out.join(args.id.to_string()), args, flat)
+    fetch_tree(&client, seeds, &args.out.join(id.to_string()), args, flat)
 }
 
 /// Walk an asset tree (models → meshes and textures) into `out` and export
@@ -346,23 +363,23 @@ fn fetch_tree(
 /// Download a server-composited 3D thumbnail: a user's whole avatar
 /// (`--avatar`), a saved outfit (`--outfit`), or a single asset rendered in
 /// place (`--thumb3d`).
-fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
+fn run_thumb3d(client: &Client, args: &Args, id: u64) -> Result<Written, Box<dyn std::error::Error>> {
     let (label, fetched) = if args.avatar {
-        let name = client.user_name(args.id).unwrap_or_else(|_| "user".into());
-        println!("[*] avatar of {name} ({})", args.id);
-        (slug(&name), client.avatar_3d(args.id))
+        let name = client.user_name(id).unwrap_or_else(|_| "user".into());
+        println!("[*] avatar of {name} ({id})");
+        (slug(&name), client.avatar_3d(id))
     } else if args.outfit {
-        let name = client.outfit_name(args.id).unwrap_or_else(|_| "outfit".into());
-        println!("[*] outfit \"{name}\" ({})", args.id);
-        (slug(&name), client.outfit_3d(args.id))
+        let name = client.outfit_name(id).unwrap_or_else(|_| "outfit".into());
+        println!("[*] outfit \"{name}\" ({id})");
+        (slug(&name), client.outfit_3d(id))
     } else {
         let name = client
-            .resolve(args.id, false)
+            .resolve(id, false)
             .ok()
             .and_then(|items| items.first().map(|it| it.name.clone()))
             .unwrap_or_else(|| "asset".into());
         println!("[*] 3d thumbnail of {name}");
-        (slug(&name), client.asset_3d(args.id))
+        (slug(&name), client.asset_3d(id))
     };
 
     let thumb = match fetched {
@@ -377,62 +394,13 @@ fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::err
         Err(e) => return Err(e.into()),
     };
 
-    let out = args.out.join(args.id.to_string());
-    std::fs::create_dir_all(&out)?;
-
-    // Textures arrive named by CDN hash and the MTL refers to them the same
-    // way, so renaming the files means rewriting the MTL to match.
-    let mut mtl = String::from_utf8_lossy(&thumb.mtl).to_string();
-    let mut images = 0usize;
-    for (i, (hash, bytes)) in thumb.textures.iter().enumerate() {
-        let name = format!("{label}_tex{i}.{}", Blob::sniff(bytes).extension());
-        std::fs::write(out.join(&name), bytes)?;
-        mtl = mtl.replace(hash.as_str(), &name);
-        images += 1;
-    }
-
-    let mtl_name = format!("{label}_{}.mtl", args.id);
-    std::fs::write(out.join(&mtl_name), mtl.as_bytes())?;
-
-    let mut obj = String::from_utf8_lossy(&thumb.obj).to_string();
-    if !obj.contains("mtllib") {
-        obj = format!("mtllib {mtl_name}\n{obj}");
-    }
-    if (args.scale - 1.0).abs() > f32::EPSILON {
-        obj = scale_obj(&obj, args.scale);
-    }
-    let obj_name = format!("{label}_{}.obj", args.id);
-    std::fs::write(out.join(&obj_name), obj.as_bytes())?;
-
-    println!("[+] {obj_name} (+ {mtl_name} + {images} texture(s))");
-
-    // The first texture of a whole-body composite is the body sheet: every
-    // piece of clothing already re-cut into Roblox's own layout. Rig addons
-    // unwrap to that layout, so it drops straight in as the body material.
-    if (args.avatar || args.outfit) && images > 0 {
-        println!("[i] {label}_tex0.* is the composited body texture (clothing baked in)");
-    }
-
-    // The merged OBJ's groups are the individual parts: split them out, name
-    // them, and build a posable rig from them.
-    let mut parts = rig::parse_obj(&obj);
-    if !parts.is_empty() {
-        rig::name_parts(&mut parts);
-        let mats = rig::materials(&mtl);
-        let n = rig::write_parts(&parts, &out.join("parts"), &mtl_name)?;
-        println!("[+] parts/ ({n} separate part obj(s))");
-
-        let rig_name = format!("{label}_{}_rig.gltf", args.id);
-        rig::write_rig(&parts, &out.join(&rig_name), &mats)?;
-        println!("[+] {rig_name} (skeleton + skinned parts; imports as an armature)");
-    }
-    println!("[i] import the .obj files with Y up, -Z forward");
-
-    let mut written = Written { meshes: 1, images, anims: 0, flat: false };
+    let out = args.out.join(id.to_string());
+    let mut written =
+        export_thumb(&thumb, &label, &id.to_string(), &out, args, args.avatar || args.outfit)?;
 
     // For avatars, also pull every worn item as its own full-quality asset.
     if args.avatar {
-        match client.avatar_wearing(args.id) {
+        match client.avatar_wearing(id) {
             Ok(worn) if !worn.is_empty() => {
                 println!("\n[*] fetching {} worn item(s) into items/", worn.len());
                 for w in &worn {
@@ -460,6 +428,103 @@ fn run_thumb3d(client: &Client, args: &Args) -> Result<Written, Box<dyn std::err
     }
 
     Ok(written)
+}
+
+/// Write a fetched 3D composite to disk: OBJ + rewritten MTL + textures,
+/// split part OBJs, and a skinned rig glTF. `composited_body` marks renders
+/// whose first texture is the whole-body clothing sheet.
+fn export_thumb(
+    thumb: &rbx_asset::Thumb3d,
+    label: &str,
+    tag: &str,
+    out: &Path,
+    args: &Args,
+    composited_body: bool,
+) -> Result<Written, Box<dyn std::error::Error>> {
+    std::fs::create_dir_all(out)?;
+
+    // Textures arrive named by CDN hash and the MTL refers to them the same
+    // way, so renaming the files means rewriting the MTL to match.
+    let mut mtl = String::from_utf8_lossy(&thumb.mtl).to_string();
+    let mut images = 0usize;
+    for (i, (hash, bytes)) in thumb.textures.iter().enumerate() {
+        let name = format!("{label}_tex{i}.{}", Blob::sniff(bytes).extension());
+        std::fs::write(out.join(&name), bytes)?;
+        mtl = mtl.replace(hash.as_str(), &name);
+        images += 1;
+    }
+
+    let mtl_name = format!("{label}_{tag}.mtl");
+    std::fs::write(out.join(&mtl_name), mtl.as_bytes())?;
+
+    let mut obj = String::from_utf8_lossy(&thumb.obj).to_string();
+    if !obj.contains("mtllib") {
+        obj = format!("mtllib {mtl_name}\n{obj}");
+    }
+    if (args.scale - 1.0).abs() > f32::EPSILON {
+        obj = scale_obj(&obj, args.scale);
+    }
+    let obj_name = format!("{label}_{tag}.obj");
+    std::fs::write(out.join(&obj_name), obj.as_bytes())?;
+
+    println!("[+] {obj_name} (+ {mtl_name} + {images} texture(s))");
+
+    // The first texture of a whole-body composite is the body sheet: every
+    // piece of clothing already re-cut into Roblox's own layout. Rig addons
+    // unwrap to that layout, so it drops straight in as the body material.
+    if composited_body && images > 0 {
+        println!("[i] {label}_tex0.* is the composited body texture (clothing baked in)");
+    }
+
+    // The merged OBJ's groups are the individual parts: split them out, name
+    // them, and build a posable rig from them.
+    let mut parts = rig::parse_obj(&obj);
+    if !parts.is_empty() {
+        rig::name_parts(&mut parts);
+        let mats = rig::materials(&mtl);
+        let n = rig::write_parts(&parts, &out.join("parts"), &mtl_name)?;
+        println!("[+] parts/ ({n} separate part obj(s))");
+
+        let rig_name = format!("{label}_{tag}_rig.gltf");
+        rig::write_rig(&parts, &out.join(&rig_name), &mats)?;
+        println!("[+] {rig_name} (skeleton + skinned parts; imports as an armature)");
+    }
+    println!("[i] import the .obj files with Y up, -Z forward");
+
+    Ok(Written { meshes: 1, images, anims: 0, flat: false })
+}
+
+/// Build a character nobody is wearing: send a JSON config through the
+/// avatar-render service and download the composite, like `--outfit` but
+/// with the definition inlined instead of saved anywhere.
+fn run_build(
+    client: &Client,
+    cfg_path: &Path,
+    args: &Args,
+) -> Result<Written, Box<dyn std::error::Error>> {
+    let text = std::fs::read_to_string(cfg_path)
+        .map_err(|e| format!("cannot read {}: {e}", cfg_path.display()))?;
+    let cfg: rbx_asset::BuildConfig = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not a valid build config: {e}", cfg_path.display()))?;
+
+    if !client.is_authenticated() {
+        return Err("--build needs a logged-in session; pass --cookie-file (any \
+                    account works: nothing is created on it and it does not need \
+                    to own the assets)"
+            .into());
+    }
+
+    let name = cfg.name.clone().unwrap_or_else(|| "build".into());
+    let ids: Vec<String> = cfg.assets.iter().map(|a| a.id().to_string()).collect();
+    println!(
+        "[*] building \"{name}\" from {} asset(s): {}",
+        ids.len(),
+        ids.join(", ")
+    );
+
+    let thumb = client.render_build(&cfg)?;
+    let label = slug(&name);
+    export_thumb(&thumb, &label, "build", &args.out.join(&label), args, true)
 }
 
 /// Multiply the positions in OBJ text by `k`. Only the first three numbers of
