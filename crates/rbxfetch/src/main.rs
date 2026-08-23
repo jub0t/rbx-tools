@@ -95,6 +95,16 @@ struct Args {
     /// How many levels of model references to follow.
     #[arg(long, default_value_t = 4)]
     max_depth: u32,
+
+    /// Skip the rendered catalog image (the transparent-background PNG the
+    /// catalog page shows) that is otherwise saved alongside the asset.
+    #[arg(long)]
+    no_image: bool,
+
+    /// Size of the rendered catalog image. The service only honours its fixed
+    /// list (75x75, 150x150, 420x420, 700x700, ...).
+    #[arg(long, default_value = "420x420")]
+    image_size: String,
 }
 
 /// What a run produced. Flat assets (classic clothing, decals) succeed on
@@ -185,7 +195,26 @@ fn run(args: &Args) -> Result<Written, Box<dyn std::error::Error>> {
     let want_scene = items.iter().any(|it| matches!(it.type_name, "Model" | "Place"));
     let seeds = items.iter().map(|it| (it.id, slug(&it.name))).collect();
 
-    fetch_tree(&client, seeds, &args.out.join(id.to_string()), args, flat, want_scene)
+    let out = args.out.join(id.to_string());
+    let mut w = fetch_tree(&client, seeds, &out, args, flat, want_scene)?;
+
+    // The mesh's own texture is often a bare UV atlas that looks nothing like
+    // the item; the catalog page's rendered thumbnail (transparent-background
+    // PNG) is the picture of it, so grab that too.
+    if !args.no_image {
+        for it in &items {
+            match client.asset_thumb2d(it.id, &args.image_size) {
+                Ok(png) => {
+                    let name = format!("{}_image_{}.png", slug(&it.name), it.id);
+                    std::fs::write(out.join(&name), &png)?;
+                    println!("  image (rendered) {} -> {name}", it.id);
+                    w.images += 1;
+                }
+                Err(e) => eprintln!("  ! rendered image for {}: {e}", it.id),
+            }
+        }
+    }
+    Ok(w)
 }
 
 /// Walk an asset tree (models → meshes and textures) into `out` and export

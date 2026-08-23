@@ -82,6 +82,13 @@ carries a diffuse map, so the other PBR channels are dropped. Import it with
 rbxfetch <id> --format both --scale 0.28   # 0.28 converts studs to metres
 ```
 
+Every catalog fetch also saves the item's **rendered catalog image**
+(`…_image_<id>.png`): the transparent-background PNG the catalog page shows,
+served by the 2D thumbnail API. For items whose texture is a bare UV atlas
+(faces, for one), this render is the only usable "picture of the item".
+`--image-size 700x700` picks another of the service's fixed sizes; `--no-image`
+skips it.
+
 ## Not every catalog id has geometry
 
 The catalog is a grab bag, and the tool says which kind it found rather than
